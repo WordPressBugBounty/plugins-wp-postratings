@@ -23,6 +23,26 @@ defined( 'ABSPATH' ) || exit;
  * writes the other, and neither can corrupt the other.
  *
  * @since 2.0.0
+ *
+ * The stored settings, written once here so every consumer reads the same shape
+ * rather than an untyped array. Kept beside defaults(), which is the only place
+ * the keys are actually enumerated -- if one gains a key and this does not, the
+ * analysis says so.
+ *
+ * @phpstan-type PostRatingsSettings array{
+ *     shape: string,
+ *     max: int,
+ *     customrating: int,
+ *     allowtorate: int,
+ *     check_method: int,
+ *     ip_header: string,
+ *     schema_type: string,
+ *     page_cache: int,
+ *     stats_display: int,
+ *     stats_most_limit: int,
+ *     ratings: array{text: list<string>, value: list<int>, color: list<string>, color_off: list<string>},
+ *     templates: array{vote: string, text: string, permission: string, none: string, highestrated: string, mostrated: string}
+ * }
  */
 class WP_PostRatings_Options {
 
@@ -328,7 +348,7 @@ class WP_PostRatings_Options {
 	 * changing it would silently alter the markup of every install that never
 	 * customised it.
 	 *
-	 * @return array
+	 * @return PostRatingsSettings
 	 */
 	public static function defaults() {
 		$comma   = __( ',', 'wp-postratings' );
@@ -345,6 +365,11 @@ class WP_PostRatings_Options {
 			'check_method'     => 3,
 			'ip_header'        => '',
 			'schema_type'      => '',
+			// Whether the front end corrects itself from the REST API after
+			// load. Off, because it costs a request and only a page cache
+			// makes it necessary -- and no page cache can be detected from
+			// here, so the site owner is the one who knows.
+			'page_cache'       => 0,
 			// The plugin's half of the WP-Stats contract. Its own setting now,
 			// not a slice of a row six plugins wrote to at once.
 			'stats_display'    => 1,
@@ -366,10 +391,10 @@ class WP_PostRatings_Options {
 				'color_off' => array( '', '', '', '', '' ),
 			),
 			'templates'        => array(
-				'vote'         => '%RATINGS_IMAGES_VOTE% (<strong>%RATINGS_USERS%</strong> ' . $votes . $comma . ' ' . $average . ': <strong>%RATINGS_AVERAGE%</strong> ' . $out_of . ' %RATINGS_MAX%)<br />%RATINGS_TEXT%',
+				'vote'         => '%RATINGS_IMAGES_VOTE% (<strong>%RATINGS_USERS%</strong> ' . $votes . $comma . ' ' . $average . ': <strong>%RATINGS_AVERAGE%</strong> ' . $out_of . ' %RATINGS_MAX%)<br>%RATINGS_TEXT%',
 				'text'         => '%RATINGS_IMAGES% (<em><strong>%RATINGS_USERS%</strong> ' . $votes . $comma . ' ' . $average . ': <strong>%RATINGS_AVERAGE%</strong> ' . $out_of . ' %RATINGS_MAX%' . $comma . ' <strong>' . $rated . '</strong></em>)',
-				'permission'   => '%RATINGS_IMAGES% (<em><strong>%RATINGS_USERS%</strong> ' . $votes . $comma . ' ' . $average . ': <strong>%RATINGS_AVERAGE%</strong> ' . $out_of . ' %RATINGS_MAX%</em>)<br /><em>%RATINGS_PERMISSION%</em>',
-				'none'         => '%RATINGS_IMAGES_VOTE% (' . __( 'No Ratings Yet', 'wp-postratings' ) . ')<br />%RATINGS_TEXT%',
+				'permission'   => '%RATINGS_IMAGES% (<em><strong>%RATINGS_USERS%</strong> ' . $votes . $comma . ' ' . $average . ': <strong>%RATINGS_AVERAGE%</strong> ' . $out_of . ' %RATINGS_MAX%</em>)<br><em>%RATINGS_PERMISSION%</em>',
+				'none'         => '%RATINGS_IMAGES_VOTE% (' . __( 'No Ratings Yet', 'wp-postratings' ) . ')<br>%RATINGS_TEXT%',
 				'highestrated' => '<li><a href="%POST_URL%" title="%POST_TITLE%">%POST_TITLE%</a> %RATINGS_IMAGES% (%RATINGS_AVERAGE% ' . $out_of . ' %RATINGS_MAX%)</li>',
 				'mostrated'    => '<li><a href="%POST_URL%" title="%POST_TITLE%">%POST_TITLE%</a> - %RATINGS_USERS% ' . $votes . '</li>',
 			),
@@ -384,7 +409,25 @@ class WP_PostRatings_Options {
 	 *
 	 * @param string|null $key Setting to return, or null for all of them.
 	 *
-	 * @return mixed
+	 * The conditional return is what lets a caller write get( 'max' ) and be
+	 * handed an int rather than a mixed it has to cast. Every key of the shape
+	 * is named; anything else is still mixed, which is the honest answer for a
+	 * key a filter invented.
+	 *
+	 * @return ($key is null ? PostRatingsSettings
+	 *     : ($key is 'shape' ? string
+	 *     : ($key is 'max' ? int
+	 *     : ($key is 'customrating' ? int
+	 *     : ($key is 'allowtorate' ? int
+	 *     : ($key is 'check_method' ? int
+	 *     : ($key is 'ip_header' ? string
+	 *     : ($key is 'schema_type' ? string
+	 *     : ($key is 'page_cache' ? int
+	 *     : ($key is 'stats_display' ? int
+	 *     : ($key is 'stats_most_limit' ? int
+	 *     : ($key is 'ratings' ? array{text: list<string>, value: list<int>, color: list<string>, color_off: list<string>}
+	 *     : ($key is 'templates' ? array{vote: string, text: string, permission: string, none: string, highestrated: string, mostrated: string}
+	 *     : mixed)))))))))))))
 	 */
 	public static function get( $key = null ) {
 		$stored = get_option( self::OPTION, array() );
@@ -619,7 +662,7 @@ class WP_PostRatings_Options {
 			$clean['ip_header'] = preg_match( '/^[A-Z0-9_]*$/', $ip_header ) ? $ip_header : '';
 		}
 
-		foreach ( array( 'stats_display' ) as $key ) {
+		foreach ( array( 'page_cache', 'stats_display' ) as $key ) {
 			if ( isset( $input[ $key ] ) ) {
 				$clean[ $key ] = empty( $input[ $key ] ) ? 0 : 1;
 			}
@@ -868,6 +911,43 @@ class WP_PostRatings_Options {
 		// on stars rather than rendering nothing.
 		if ( isset( $merged['shape'] ) ) {
 			$merged['shape'] = WP_PostRatings_Template::resolve_shape( $merged['shape'] );
+		}
+
+		/*
+		 * The scale is clamped here because it is clamped nowhere else.
+		 *
+		 * This is the one write that does not pass through sanitize(): update()
+		 * is reached from init, and the sanitize callback is not registered
+		 * until admin_init. Everything the loop above copied arrives exactly as
+		 * 1.x left it, and 1.x left the scale in whatever state its screen
+		 * happened to post -- including 0, which is what it wrote whenever the
+		 * field was absent from the submission. A custom image set made that
+		 * field readonly and filled it from the folder's file count, so a folder
+		 * the site had since deleted counted nothing and saved a zero.
+		 *
+		 * Left alone the zero is permanent, because merge() only fills in keys
+		 * that are missing: a stored 0 shadows the default however many times
+		 * the upgrade runs. It reaches the front end as bestRating="0" in the
+		 * structured data, which Search Console rejects, and as a division by
+		 * zero working out the percentage.
+		 *
+		 * Only a scale outside the permitted range is touched, so a site that
+		 * deliberately rates on four of its five labels keeps doing that. The
+		 * repair counts the labels, because the table is the scale now; a site
+		 * with no usable table lands on the default rather than the floor, since
+		 * 0 means the scale was never validly set and five is what 1.x wrote on
+		 * activation.
+		 */
+		$scale = (int) ( $merged['max'] ?? 0 );
+
+		if ( WP_PostRatings_Shapes::is_updown( WP_PostRatings_Template::resolve_shape( $merged['shape'] ?? '' ) ) ) {
+			$merged['max'] = 2;
+		} elseif ( $scale >= self::MIN_SCALE && $scale <= self::max_scale() ) {
+			$merged['max'] = $scale;
+		} elseif ( self::table_fits_type( $merged, 'star' ) ) {
+			$merged['max'] = count( $merged['ratings']['text'] );
+		} else {
+			$merged['max'] = self::defaults()['max'];
 		}
 
 		$merged = self::migrate_stats_settings( $merged );

@@ -84,6 +84,52 @@ class WP_PostRatings_Template {
 	}
 
 	/**
+	 * What a given visitor should be shown inside a rating's wrapper.
+	 *
+	 * Three outcomes -- the read-only result, the refusal, or the control --
+	 * and which one applies depends on the visitor rather than the post: the
+	 * cookie, the IP or the username the check method matches on. It is
+	 * therefore decided per request and cannot be cached with the page.
+	 *
+	 * Both callers need the same answer. the_ratings() renders it into the
+	 * page; the REST read route hands it to a client correcting a page that
+	 * was rendered for somebody else. Two copies of a three-way branch would
+	 * drift, and drift here means a visitor shown a control that will not
+	 * accept their vote.
+	 *
+	 * The nonce comes back beside the markup because only the third outcome
+	 * has one, and the caller has no other way to tell which outcome it got.
+	 *
+	 * @since 2.1.0
+	 *
+	 * @param int $post_id Post being rendered.
+	 *
+	 * @return array{html: string, nonce: string} Inner markup, and the vote nonce or ''.
+	 */
+	public static function block( $post_id ) {
+		$post_id = (int) $post_id;
+
+		if ( WP_PostRatings_Rating::has_rated( $post_id ) ) {
+			return array(
+				'html'  => the_ratings_results( $post_id ),
+				'nonce' => '',
+			);
+		}
+
+		if ( ! WP_PostRatings_Rating::can_rate() ) {
+			return array(
+				'html'  => the_ratings_results( $post_id, 0, 0, 0, 1 ),
+				'nonce' => '',
+			);
+		}
+
+		return array(
+			'html'  => the_ratings_vote( $post_id ),
+			'nonce' => wp_create_nonce( 'wp_postratings_' . $post_id . '-nonce' ),
+		);
+	}
+
+	/**
 	 * Resolve a stored name to a shape.
 	 *
 	 * Installs that have not run the 2.0.0 migration yet still store an image
@@ -767,11 +813,14 @@ class WP_PostRatings_Template {
 	/**
 	 * Replace the %TOKEN% variables in a template.
 	 *
-	 * @param string      $template            Template with %TOKEN% placeholders.
-	 * @param int|WP_Post $post_data           Post id or object.
-	 * @param object|null $post_ratings_data   Pre-computed rating figures.
-	 * @param int         $max_post_title_chars Truncate the title to this many characters.
-	 * @param bool        $is_main_loop        Whether this is the main loop, for rich snippets.
+	 * @param string               $template             Template with %TOKEN% placeholders.
+	 * @param int|WP_Post|stdClass $post_data            Post id, post object, or a post merged
+	 *                                                   with the rating figures. The widget and
+	 *                                                   the stats lists pass the merged form,
+	 *                                                   which is read in preference to a lookup.
+	 * @param stdClass|null        $post_ratings_data    Pre-computed rating figures.
+	 * @param int                  $max_post_title_chars Truncate the title to this many characters.
+	 * @param bool                 $is_main_loop         Whether this is the main loop, for rich snippets.
 	 *
 	 * @return string
 	 */
@@ -784,9 +833,13 @@ class WP_PostRatings_Template {
 		// every early return had to remember to put it back. get_the_content(),
 		// get_the_post_thumbnail() and get_post() all take a post, so the
 		// template reads another post without the loop ever noticing.
-		$options        = WP_PostRatings_Options::get();
-		$ratings_image  = $options['shape'];
-		$ratings_max    = (int) $options['max'];
+		$options       = WP_PostRatings_Options::get();
+		$ratings_image = $options['shape'];
+		// Floored, because a zero divides the percentage below and reaches the
+		// structured data as bestRating="0". The migration repairs the stored
+		// scale of an install that carried one across from 1.x; this covers a row
+		// edited by hand or filtered by something else.
+		$ratings_max    = max( 1, (int) $options['max'] );
 		$ratings_custom = (int) $options['customrating'];
 
 		$post_id = is_object( $post_data ) ? (int) $post_data->ID : (int) $post_data;
@@ -963,13 +1016,15 @@ class WP_PostRatings_Template {
 		$post_link  = get_permalink( $post_data );
 		$post_title = get_the_title( $post_data );
 
-		if ( $max_post_title_chars > 0 ) {
-			$post_title = self::snippet( $post_title, $max_post_title_chars );
-		}
+		// Escaped unconditionally: the stock listings put the title in a title=""
+		// attribute, and KSES leaves an author quotes inside the tags it allows.
+		$title_token = $max_post_title_chars > 0
+			? self::snippet( $post_title, $max_post_title_chars )
+			: esc_html( $post_title );
 
 		$value = str_replace(
 			array( '%POST_ID%', '%POST_TITLE%', '%POST_URL%' ),
-			array( $post_id, $post_title, $post_link ),
+			array( (string) $post_id, $title_token, esc_url( (string) $post_link ) ),
 			$value
 		);
 
@@ -1122,7 +1177,9 @@ class WP_PostRatings_Template {
 
 		$ratings_meta = '';
 
-		if ( $post_ratings_average > 0 ) {
+		// A one point scale has nothing to say: bestRating would equal
+		// worstRating, which Google reads as malformed rather than as a rating.
+		if ( $post_ratings_average > 0 && $ratings_max > 1 ) {
 			$ratings_meta .= '<div class="wp-postratings-schema" itemprop="aggregateRating" itemscope itemtype="https://schema.org/AggregateRating">';
 			$ratings_meta .= '<meta itemprop="bestRating" content="' . esc_attr( $ratings_max ) . '" />';
 			$ratings_meta .= '<meta itemprop="worstRating" content="1" />';
@@ -1157,10 +1214,10 @@ class WP_PostRatings_Template {
 		$text    = html_entity_decode( $text, ENT_QUOTES, $charset );
 
 		if ( mb_strlen( $text ) > $length ) {
-			return htmlentities( mb_substr( $text, 0, $length ), ENT_COMPAT, $charset ) . '...';
+			return htmlentities( mb_substr( $text, 0, $length ), ENT_QUOTES, $charset ) . '...';
 		}
 
-		return htmlentities( $text, ENT_COMPAT, $charset );
+		return htmlentities( $text, ENT_QUOTES, $charset );
 	}
 
 	/**
